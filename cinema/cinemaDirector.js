@@ -17,6 +17,11 @@ export class CinemaDirector {
     this.userDragging = false;
     this.dragResumeTimer = 0;
 
+    // V3: em WebXR a câmera pertence ao headset. Com vrMode = true a órbita cinematográfica e o pop-up 2D
+    // são suprimidos; o WebXRDirector coreografa palco, luzes e música e exibe o cartão de curiosidade em 3D.
+    this.vrMode = false;
+    this.onSceneApplied = null;
+
     // Shuffle Bag & Histórico
     this.bag = [];
     this.history = [];
@@ -782,6 +787,7 @@ export class CinemaDirector {
 
     this._pickFocusTarget(curiosity);
     this._renderCuriosityCard(curiosity);
+    if (typeof this.onSceneApplied === 'function') this.onSceneApplied(curiosity);
   }
 
   _pickFocusTarget(curiosity) {
@@ -1046,11 +1052,9 @@ export class CinemaDirector {
       }
     }
 
-    const inVR = Boolean(this.engine?.webxr?.isPresenting);
-
-    // 3. Câmera Orbital Cinematográfica (desativada em VR para respeitar a cabeça do usuário)
-    if (inVR) {
-      // No WebXR, o usuário controla livremente a câmera pela cabeça e mãos
+    // 3. Câmera Orbital Cinematográfica (suprimida em VR: nunca move a câmera do usuário)
+    if (this.vrMode) {
+      this.dragResumeTimer = 0;
     } else if (this.userDragging) {
       this.dragResumeTimer = 1.6;
     } else if (this.dragResumeTimer > 0) {
@@ -1085,10 +1089,8 @@ export class CinemaDirector {
       }
     }
 
-    // 4. Atualiza posição 2D do Pop-up e da Linha Guia rastreando o ponto 3D (somente desktop)
-    if (!inVR) {
-      this._updateFloatingPopup(dt, false);
-    }
+    // 4. Atualiza posição 2D do Pop-up e da Linha Guia rastreando o ponto 3D
+    if (!this.vrMode) this._updateFloatingPopup(dt, false);
 
     if (this.paused || this.isTransitioning) return;
 

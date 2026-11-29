@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Projeção Hiperdimensional WebGL</title>
+  <title>Projeção Hiperdimensional WebGL — V3 WebXR</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>">
   <link rel="stylesheet" href="css/style.css" />
   <link rel="stylesheet" href="audio/player.css" />
@@ -17,6 +17,12 @@
   </script>
 </head>
 <body>
+  <!-- V3: Entrada no Mundo VR (Meta Quest 2). Dentro do VR toda a interface HTML some: o mundo 3D é a interface. -->
+  <div class="vr-entry" id="vr-entry">
+    <button type="button" id="btn-enter-vr" class="vr-enter" disabled title="Verificando suporte a WebXR…">🥽 Entrar no Mundo VR (Quest 2)</button>
+    <span class="vr-status" id="vr-status" role="status"></span>
+  </div>
+
   <!-- Menu Esquerdo: Controles Matemáticos & 4D -->
   <aside class="hud">
     <div class="hud-header">
@@ -115,7 +121,6 @@
       <button id="btn-cinema" class="violet">Modo Cinema</button>
       <button id="btn-rubiks" class="emerald">🧩 Cubo Mágico (n³)</button>
       <button id="btn-spatial" class="active">Áudio Espacial 3D: ON</button>
-      <button id="btn-vr" class="cyan">🥽 Entrar em VR (Quest 2)</button>
     </div>
 
     <div id="cinema-banner" class="cinema-banner" hidden>

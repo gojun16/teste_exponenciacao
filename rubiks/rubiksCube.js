@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { MASTER_SIZE } from '../js/mathEngine.js';
+import { resolveLocalDragToMove, latticeCubieFromLocalPoint, pickTouchedFace } from './dragMath.js';
 
 const FACE_COLORS = {
   px: 0xef4444, // +X Direita: Vermelho
@@ -527,14 +528,15 @@ export class RubiksCubeDirector {
     if (this.engine.axesHelper) this.engine.axesHelper.visible = false;
     if (this.engine.zCurve?.group) this.engine.zCurve.group.visible = false;
 
-    this._savedCameraPos.copy(this.engine.camera.position);
-    this._savedCameraTarget.copy(this.engine.controls.target);
-
     this.engine.rootGroup.rotation.set(0, 0, 0);
-    this.engine.camera.position.set(12.2, 9.8, 13.8);
-    this.engine.controls.target.set(0, 0, 0);
-    this.engine.controls.enabled = true;
-    this.engine.controls.update();
+    if (!this.engine.xrActive) {
+      this._savedCameraPos.copy(this.engine.camera.position);
+      this._savedCameraTarget.copy(this.engine.controls.target);
+      this.engine.camera.position.set(12.2, 9.8, 13.8);
+      this.engine.controls.target.set(0, 0, 0);
+      this.engine.controls.enabled = true;
+      this.engine.controls.update();
+    }
 
     this.rebuild(baseOrder, gapRatio);
   }
@@ -561,10 +563,14 @@ export class RubiksCubeDirector {
     }
     this.engine.clipPlane.constant = this._savedClip;
     this.engine.setExplodeFactor(this._savedExplode);
-    this.engine.camera.position.copy(this._savedCameraPos);
-    this.engine.controls.target.copy(this._savedCameraTarget);
-    this.engine.controls.enabled = true;
-    this.engine.controls.update();
+    if (!this.engine.xrActive) {
+      this.engine.camera.position.copy(this._savedCameraPos);
+      this.engine.controls.target.copy(this._savedCameraTarget);
+      this.engine.controls.enabled = true;
+      this.engine.controls.update();
+    }
+    this.cubeGroup.scale.setScalar(1);
+    this.cubeGroup.rotation.set(0, 0, 0);
 
     if (typeof this.onExit === 'function') {
       this.onExit();
@@ -679,6 +685,115 @@ export class RubiksCubeDirector {
                              (gy - offset) * step,
                              (gz - offset) * step
     );
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // V3 — Interação 3D direta (mãos em WebXR). Tudo é calculado no espaço LOCAL do cubeGroup, de modo
+  // que qualquer posição, rotação ou escala aplicada ao palco no mundo VR é compensada automaticamente.
+  // ---------------------------------------------------------------------------------------------
+
+  /** true enquanto há giro em andamento/pendente (coordenadas g* dos cubinhos ficam inconsistentes). */
+  isBusy() {
+    return Boolean(this.currentAnim) || this.moveQueue.length > 0 || this.isScrambling || this.isAutoSolving;
+  }
+
+  /** Resumo de estado para painéis diegéticos (sem depender do DOM). */
+  getStatus() {
+    return {
+      order: this.order,
+      solved: this.isSolved() && !this.isBusy(),
+      scrambling: this.isScrambling,
+      solving: this.isAutoSolving,
+      moves: this.moveCount,
+      elapsed: this.elapsedTime,
+      historyLength: this.moveHistory.length,
+      speedMode: this.speedMode,
+      speedLabel: (SPEED_PROFILES[this.speedMode] || SPEED_PROFILES.normal).label,
+      solveProgress: this.solveTotalSteps > 0 ? this.solveStepIndex / this.solveTotalSteps : 0
+    };
+  }
+
+  /** Avança o perfil de velocidade dos giros (Suave → Satisfatório → Speedcube → Turbo) e sincroniza o <select>. */
+  cycleSpeed() {
+    const keys = Object.keys(SPEED_PROFILES);
+    const next = keys[(keys.indexOf(this.speedMode) + 1) % keys.length];
+    this.speedMode = next;
+    if (this.speedSelect) this.speedSelect.value = next;
+    return next;
+  }
+
+  /** Passo (distância entre centros de cubinhos) e meio-vão do cubo, em unidades locais do cubeGroup. */
+  getLatticeStep() {
+    return (MASTER_SIZE * 0.84) / this.order;
+  }
+
+  /**
+   * Localiza o cubinho de casca (e a face tocada) a partir de um ponto no MUNDO — por exemplo o ponto
+   * médio da pinça polegar/indicador. Usa a grade inteira (gx, gy, gz); não depende de raycast em
+   * triângulos e funciona mesmo quando a ponta do dedo está dentro da geometria do cubinho.
+   *
+   * @param {THREE.Vector3} worldPoint
+   * @param {{tolerance?: number, headWorld?: THREE.Vector3}} opts  tolerance em METROS (mundo)
+   * @returns {{cubie, localPoint: THREE.Vector3, localNormal: THREE.Vector3, worldNormal: THREE.Vector3}|null}
+   */
+  pickCubieAtWorldPoint(worldPoint, { tolerance = 0.05, headWorld = null } = {}) {
+    if (!this.active || this.cubies.length === 0 || this.currentAnim) return null;
+    this.cubeGroup.updateWorldMatrix(true, false);
+    const worldScale = this.cubeGroup.getWorldScale(new THREE.Vector3()).x || 1;
+    const local = this.cubeGroup.worldToLocal(worldPoint.clone());
+    const step = this.getLatticeStep();
+
+    const hit = latticeCubieFromLocalPoint([local.x, local.y, local.z], this.order, step, tolerance / worldScale);
+    if (!hit) return null;
+    const cubie = this.cubies.find((c) => c.gx === hit.gx && c.gy === hit.gy && c.gz === hit.gz);
+    if (!cubie) return null;
+
+    let headDirLocal = null;
+    if (headWorld) {
+      const hl = this.cubeGroup.worldToLocal(headWorld.clone()).sub(local).normalize();
+      headDirLocal = [hl.x, hl.y, hl.z];
+    }
+    const touched = pickTouchedFace([local.x, local.y, local.z], hit.faces, this.order, step, headDirLocal);
+    const localNormal = new THREE.Vector3(touched.normal[0], touched.normal[1], touched.normal[2]);
+    const worldQuat = this.cubeGroup.getWorldQuaternion(new THREE.Quaternion());
+    const worldNormal = localNormal.clone().applyQuaternion(worldQuat).normalize();
+    return { cubie, localPoint: local, localNormal, worldNormal };
+  }
+
+  /**
+   * Converte um arrasto no MUNDO VR em um giro de camada e o enfileira.
+   *
+   * @param {object} cubie            cubinho agarrado (de cubieMeshes[i].userData.cubie ou pickCubieAtWorldPoint)
+   * @param {THREE.Vector3} worldNormal normal da face tocada, no mundo
+   * @param {THREE.Vector3} worldDelta  deslocamento acumulado da mão desde o início da pinça, no mundo
+   * @param {{minDistance?: number}} opts menor deslocamento (m) para disparar; padrão 2,5 cm
+   * @returns o movimento enfileirado, ou null se ainda abaixo do limiar / cubo ocupado
+   */
+  applyWorldDragMove(cubie, worldNormal, worldDelta, { minDistance = 0.025 } = {}) {
+    if (!this.active || !cubie || this.isScrambling || this.isAutoSolving) return null;
+    if (worldDelta.length() < minDistance) return null;
+
+    this.cubeGroup.updateWorldMatrix(true, false);
+    const inv = this.cubeGroup.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const nLocal = worldNormal.clone().applyQuaternion(inv);
+    const dLocal = worldDelta.clone().applyQuaternion(inv);
+
+    const resolved = resolveLocalDragToMove(
+      [nLocal.x, nLocal.y, nLocal.z],
+      [dLocal.x, dLocal.y, dLocal.z],
+      cubie
+    );
+    if (!resolved) return null;
+
+    const move = {
+      axis: resolved.axis,
+      layer: resolved.layer,
+      dir: resolved.dir,
+      turns: 1,
+      notation: this._formatMoveNotation(resolved.axis, resolved.layer, resolved.dir, 1)
+    };
+    this.enqueueMove(move, { record: true, source: 'manual' });
+    return move;
   }
 
   enqueueMove(move, { record = true, source = 'manual' } = {}) {

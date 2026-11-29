@@ -24,6 +24,9 @@ export class PowerRenderer3D {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.localClippingEnabled = true;
+    // V3: WebXR habilitado no renderer (inofensivo no modo desktop).
+    this.renderer.xr.enabled = true;
+    this.renderer.xr.setReferenceSpaceType('local-floor');
     container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -43,7 +46,15 @@ export class PowerRenderer3D {
     this.composer.addPass(this.bloomPass);
     this.baseBloomStrength = 0.42;
 
+    // clipPlane = plano de corte "autoral" em unidades LOCAIS do rootGroup (todos os módulos escrevem aqui).
+    // worldClipPlane = o plano realmente enviado aos materiais; em VR ele é transformado pela matriz do palco.
     this.clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), MASTER_SIZE);
+    this.worldClipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), MASTER_SIZE);
+
+    // V3: estado WebXR
+    this.xrActive = false;
+    this.audioPulseEnabled = true;
+    this.preRenderHook = null;
 
     this._setupLights();
     this._setupMasterFrame();
@@ -68,8 +79,8 @@ export class PowerRenderer3D {
     this.cinema = null;
     this.videoPlayer = null;
     this.rubiksCube = null;
-    this.webxr = null;
     this.lastHitPoint = null;
+    this._pickScratch = { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0 };
 
     this.gpuUniforms = {
       uAnimEase: { value: 1.0 },
@@ -79,11 +90,10 @@ export class PowerRenderer3D {
       uGridDims: { value: new THREE.Vector3(3, 3, 3) },
       uMosaicEnabled: { value: 0.0 },
       uReliefStrength: { value: 0.0 },
+      uCullScale: { value: 1.0 }, // V3: escala do palco em VR (1.0 no desktop) — folga do culling por instância
       uMacroFaceCull: { value: 0.0 },
       uVisPosFaces: { value: new THREE.Vector3(1, 1, 1) },
-      uVisNegFaces: { value: new THREE.Vector3(1, 1, 1) },
-      uIsVR: { value: 0.0 },
-      uVRExposure: { value: 0.88 }
+      uVisNegFaces: { value: new THREE.Vector3(1, 1, 1) }
     };
 
     this.raycaster = new THREE.Raycaster();
@@ -150,10 +160,6 @@ export class PowerRenderer3D {
     this.rubiksCube = rubiksInstance;
   }
 
-  attachWebXR(webxrInstance) {
-    this.webxr = webxrInstance;
-  }
-
   setCubesVisible(visible) {
     this.cubesVisible = Boolean(visible);
     if (this.instancedMesh) {
@@ -185,6 +191,9 @@ export class PowerRenderer3D {
     const coreLight = new THREE.PointLight(0xc084fc, 2.0, 28);
     coreLight.position.set(0, 0, 0);
     this.scene.add(coreLight);
+
+    // V3: referências expostas para o diretor WebXR compensar escala/intensidade das luzes.
+    this.lights = { ambient, dir1, dir2, coreLight };
   }
 
   _setupMasterFrame() {
@@ -266,8 +275,7 @@ export class PowerRenderer3D {
           uniform vec3 uGridDims;
           uniform float uMosaicEnabled;
           uniform float uReliefStrength;
-          uniform float uIsVR;
-          uniform float uVRExposure;
+          uniform float uCullScale;
           uniform float uMacroFaceCull;
           uniform vec3 uVisPosFaces;
           uniform vec3 uVisNegFaces;
@@ -350,7 +358,7 @@ export class PowerRenderer3D {
             if (!culled) {
               vec4 clipCenter = projectionMatrix * modelViewMatrix * vec4(instCenter, 1.0);
               if (clipCenter.w > 0.0) {
-                float boundPad = 11.0 + abs(uReliefStrength) * 2.2;
+                float boundPad = (11.0 + abs(uReliefStrength) * 2.2) * uCullScale;
                 float limit = clipCenter.w + boundPad;
                 if (abs(clipCenter.x) > limit || abs(clipCenter.y) > limit || clipCenter.z < -limit || clipCenter.z > limit) {
                   culled = true;
@@ -375,10 +383,6 @@ export class PowerRenderer3D {
           uniform vec3 uGridDims;
           uniform float uMosaicEnabled;
           uniform float uReliefStrength;
-          // VR uniforms must also be declared in the fragment shader: the
-          // tone-mapping block below reads them after color_fragment.
-          uniform float uIsVR;
-          uniform float uVRExposure;
           varying vec3 vGridCoord;
           varying vec3 vLocalNormal;
           varying vec3 vOutDir;`
@@ -443,10 +447,6 @@ export class PowerRenderer3D {
             } else {
               diffuseColor.rgb = vec3(0.08, 0.09, 0.13);
             }
-          }
-          if (uIsVR > 0.5) {
-            vec3 vrCol = diffuseColor.rgb * uVRExposure;
-            diffuseColor.rgb = vrCol / (1.0 + vrCol * 0.45);
           }`
         );
     };
@@ -491,13 +491,13 @@ export class PowerRenderer3D {
 
     const material = count > 8000
       ? new THREE.MeshLambertMaterial({
-          clippingPlanes: [this.clipPlane],
+          clippingPlanes: [this.worldClipPlane],
           clipShadows: true
         })
       : new THREE.MeshPhysicalMaterial({
           roughness: 0.25,
           metalness: 0.35,
-          clippingPlanes: [this.clipPlane],
+          clippingPlanes: [this.worldClipPlane],
           clipShadows: true
         });
 
@@ -528,17 +528,15 @@ export class PowerRenderer3D {
     if (this.zCurve && this.zCurve.visible) {
       this.zCurve.rebuild(this.blocksData, 1 + this.explodeFactor, this.hyper4D, base);
     }
-    if (this.rubiksCube && this.rubiksCube.active) {
-      this.rubiksCube.update(dt);
-      this.bloomPass.strength = 0.24;
-      if (!this.renderer.xr?.isPresenting) this.controls.update();
-      this._presentFrame();
-      return;
-    }
+    // V3: o bloco original referenciava `dt` (inexistente neste escopo) e retornava cedo. Agora apenas
+    // mantém a malha de exponenciação oculta enquanto o Cubo Mágico estiver ativo.
     if (this.videoPlayer && this.videoPlayer.active) {
       this.videoPlayer.onMeshRebuilt();
     }
     this.setCubesVisible(this.cubesVisible);
+    if (this.rubiksCube && this.rubiksCube.active && this.instancedMesh) {
+      this.instancedMesh.visible = false;
+    }
   }
 
   _writeStaticMatrices() {
@@ -598,13 +596,33 @@ export class PowerRenderer3D {
   _applyPhysicsTransforms() {
     if (!this.instancedMesh || !this.physics) return;
     const bodies = this.physics.bodies;
-    for (let i = 0; i < bodies.length; i++) {
+    const arr = this.instancedMesh.instanceMatrix.array;
+    const n = Math.min(bodies.length, this.instancedMesh.count);
+    // V3: composição manual da matriz (Euler XYZ, idêntico ao Object3D.rotation padrão) sem alocações.
+    // Com dezenas de milhares de voxels isso é ~2x mais rápido que Object3D.updateMatrix() + setMatrixAt().
+    for (let i = 0; i < n; i++) {
       const b = bodies[i];
-      this.dummy.position.set(b.x, b.y, b.z);
-      this.dummy.rotation.set(b.rx, b.ry, b.rz);
-      this.dummy.scale.set(b.sx, b.sy, b.sz);
-      this.dummy.updateMatrix();
-      this.instancedMesh.setMatrixAt(i, this.dummy.matrix);
+      const a = Math.cos(b.rx), bb = Math.sin(b.rx);
+      const c = Math.cos(b.ry), d = Math.sin(b.ry);
+      const e = Math.cos(b.rz), f = Math.sin(b.rz);
+      const ae = a * e, af = a * f, be = bb * e, bf = bb * f;
+      const o = i * 16;
+      arr[o] = c * e * b.sx;
+      arr[o + 1] = (af + be * d) * b.sx;
+      arr[o + 2] = (bf - ae * d) * b.sx;
+      arr[o + 3] = 0;
+      arr[o + 4] = -c * f * b.sy;
+      arr[o + 5] = (ae - bf * d) * b.sy;
+      arr[o + 6] = (be + af * d) * b.sy;
+      arr[o + 7] = 0;
+      arr[o + 8] = d * b.sz;
+      arr[o + 9] = -bb * c * b.sz;
+      arr[o + 10] = a * c * b.sz;
+      arr[o + 11] = 0;
+      arr[o + 12] = b.x;
+      arr[o + 13] = b.y;
+      arr[o + 14] = b.z;
+      arr[o + 15] = 1;
     }
     this.gpuUniforms.uUseRawMatrix.value = 1.0;
     this._pointerDirty = true;
@@ -668,32 +686,59 @@ export class PowerRenderer3D {
     this.controls.update();
   }
 
-  _presentFrame() {
-    if (this.renderer.xr && this.renderer.xr.isPresenting) {
+  /**
+   * V3: sincroniza o plano de corte enviado aos materiais. No desktop é uma cópia idêntica do plano local
+   * (comportamento original). Em VR, o plano é transportado para o espaço de mundo pela matriz do rootGroup,
+   * de modo que o "Corte Raio-X" continue correto com o palco movido, girado e escalado.
+   */
+  _syncWorldClipPlane() {
+    this.worldClipPlane.copy(this.clipPlane);
+    if (this.xrActive) {
+      this.rootGroup.updateWorldMatrix(true, false);
+      this.worldClipPlane.applyMatrix4(this.rootGroup.matrixWorld);
+    }
+  }
+
+  /** V3: em stereo WebXR o EffectComposer/Bloom não é compatível; renderiza direto no framebuffer XR. */
+  _present() {
+    this._syncWorldClipPlane();
+    if (this.preRenderHook) this.preRenderHook();
+    if (this.xrActive) {
       this.renderer.render(this.scene, this.camera);
     } else {
       this.composer.render();
     }
   }
 
-  render(dt, audioEnergy = { bass: 0, mid: 0 }) {
-    const isVR = Boolean(this.renderer.xr && this.renderer.xr.isPresenting);
-    if (isVR && this.webxr) {
-      this.webxr.update(dt, audioEnergy);
-    }
+  _updateControls() {
+    if (!this.xrActive) this.controls.update();
+  }
 
+  /** V3: liga/desliga o modo WebXR (chamado pelo WebXRDirector em sessionstart/sessionend). */
+  setXRMode(active) {
+    this.xrActive = Boolean(active);
+    this.audioPulseEnabled = !active;
+    if (active) {
+      this.controls.enabled = false;
+      this.gpuUniforms.uMacroFaceCull.value = 0.0;
+    }
+    this._pointerDirty = true;
+    this._syncWorldClipPlane();
+  }
+
+  render(dt, audioEnergy = { bass: 0, mid: 0 }) {
     if (this.videoPlayer && this.videoPlayer.active) {
       this.videoPlayer.update(dt);
       this.bloomPass.strength = this.videoPlayer.bloomStrength ?? 0.36;
-      if (!isVR && this.videoPlayer.cameraRig.mode === 'free') this.controls.update();
-      this._presentFrame();
+      if (this.videoPlayer.cameraRig.mode === 'free') this._updateControls();
+      this._present();
       return;
     }
     if (this.physics && this.physics.update(dt)) {
       if (this.zCurve) this.zCurve.update(dt, true);
       this._applyPhysicsTransforms();
-      if (!isVR) this.controls.update();
-      this._presentFrame();
+      this._updateControls();
+      this._present();
       return;
     }
 
@@ -715,14 +760,17 @@ export class PowerRenderer3D {
 
     if (this.zCurve) this.zCurve.update(dt, false);
 
-    const targetScale = 1 + audioEnergy.bass * 0.045;
+    // V3: em VR o pulso de escala do rootGroup é desligado (o domo reage ao áudio); manter escala 1 garante
+    // que os voxels pousem exatamente em physics.floorY, ou seja, no piso real da sala virtual.
+    const targetScale = this.audioPulseEnabled ? 1 + audioEnergy.bass * 0.045 : 1;
     this._targetScaleVec.set(targetScale, targetScale, targetScale);
     this.rootGroup.scale.lerp(this._targetScaleVec, 0.18);
     this.bloomPass.strength = this.baseBloomStrength + audioEnergy.mid * 0.35;
 
-    if (!isVR) this.controls.update();
+    this._updateControls();
 
     const canMacroCull =
+      !this.xrActive &&
       this.currentFilterMode === 'shell' &&
       this.animProgress >= 1 &&
       this.explodeFactor <= 0.001 &&
@@ -748,10 +796,12 @@ export class PowerRenderer3D {
       );
     }
 
-    this._presentFrame();
+    this._present();
   }
 
   _onResize() {
+    // V3: three.js proíbe setSize() durante uma sessão XR; o redimensionamento é refeito ao encerrar.
+    if (this.xrActive || this.renderer.xr.isPresenting) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.camera.aspect = w / h;
@@ -760,5 +810,94 @@ export class PowerRenderer3D {
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w * 0.5, h * 0.5);
     this._pointerDirty = true;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // V3 — Picking analítico (sem Raycaster) para interação por mãos em VR.
+  // O Raycaster do three testa triângulo a triângulo cada instância (inviável com 40.000 voxels a 72 Hz).
+  // Aqui os voxels são caixas alinhadas aos eixos no espaço local do rootGroup, então basta teste AABB.
+  // ---------------------------------------------------------------------------------------------
+
+  /** Escreve em `out` o centro e a meia-extensão LOCAIS do voxel `i`, respeitando física, 4D e explosão. */
+  getBlockBoundsLocal(i, out = this._pickScratch) {
+    const sd = this.subdivisionData;
+    if (!sd || i < 0 || i >= sd.count) return null;
+    if (this.physics && this.physics.active && this.physics.bodies[i]) {
+      const b = this.physics.bodies[i];
+      out.cx = b.x; out.cy = b.y; out.cz = b.z;
+      out.hx = b.sx * 0.5; out.hy = b.sy * 0.5; out.hz = b.sz * 0.5;
+      return out;
+    }
+    if (this.gpuUniforms.uUseRawMatrix.value > 0.5 && this.instancedMesh) {
+      const arr = this.instancedMesh.instanceMatrix.array;
+      const o = i * 16;
+      out.cx = arr[o + 12]; out.cy = arr[o + 13]; out.cz = arr[o + 14];
+      out.hx = Math.abs(arr[o]) * 0.5; out.hy = Math.abs(arr[o + 5]) * 0.5; out.hz = Math.abs(arr[o + 10]) * 0.5;
+      return out;
+    }
+    const boost = 1 + this.explodeFactor;
+    const settle = this.animProgress < 1 ? 1 - Math.pow(1 - this.animProgress, 3) : 1;
+    out.cx = (sd.px[i] + sd.startDeltaX[i] * (1 - settle)) * boost;
+    out.cy = (sd.py[i] + sd.startDeltaY[i] * (1 - settle)) * boost;
+    out.cz = (sd.pz[i] + sd.startDeltaZ[i] * (1 - settle)) * boost;
+    out.hx = sd.sx[i] * 0.5; out.hy = sd.sy[i] * 0.5; out.hz = sd.sz[i] * 0.5;
+    return out;
+  }
+
+  /** O corte Raio-X só mostra x <= clipPlane.constant (espaço local). */
+  _isBlockClippedLocal(cx, hx) {
+    return cx - hx > this.clipPlane.constant;
+  }
+
+  /**
+   * Retorna o índice do voxel cujo AABB (inflado por `radius`) contém o ponto local, escolhendo o centro
+   * mais próximo; -1 se nenhum. Usado pelo "poke" do dedo indicador.
+   */
+  pickBlockIndexByLocalPoint(lx, ly, lz, radius = 0) {
+    if (!this.subdivisionData || !this.instancedMesh || !this.instancedMesh.visible || !this.cubesVisible) return -1;
+    const n = this.subdivisionData.count;
+    const s = this._pickScratch;
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!this.getBlockBoundsLocal(i, s)) continue;
+      const dx = lx - s.cx, dy = ly - s.cy, dz = lz - s.cz;
+      if (Math.abs(dx) > s.hx + radius || Math.abs(dy) > s.hy + radius || Math.abs(dz) > s.hz + radius) continue;
+      if (this._isBlockClippedLocal(s.cx, s.hx)) continue;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  /**
+   * Interseção raio × AABBs (método das lâminas) no espaço local do rootGroup.
+   * Retorna { index, t } do voxel mais próximo ao longo do raio, ou null.
+   */
+  pickBlockIndexByLocalRay(ox, oy, oz, dx, dy, dz, maxT = 1e9) {
+    if (!this.subdivisionData || !this.instancedMesh || !this.instancedMesh.visible || !this.cubesVisible) return null;
+    const n = this.subdivisionData.count;
+    const s = this._pickScratch;
+    const ix = Math.abs(dx) > 1e-12 ? 1 / dx : 1e12;
+    const iy = Math.abs(dy) > 1e-12 ? 1 / dy : 1e12;
+    const iz = Math.abs(dz) > 1e-12 ? 1 / dz : 1e12;
+    let bestT = maxT;
+    let best = -1;
+    for (let i = 0; i < n; i++) {
+      if (!this.getBlockBoundsLocal(i, s)) continue;
+      let t1 = (s.cx - s.hx - ox) * ix, t2 = (s.cx + s.hx - ox) * ix;
+      let tmin = Math.min(t1, t2), tmax = Math.max(t1, t2);
+      t1 = (s.cy - s.hy - oy) * iy; t2 = (s.cy + s.hy - oy) * iy;
+      tmin = Math.max(tmin, Math.min(t1, t2)); tmax = Math.min(tmax, Math.max(t1, t2));
+      t1 = (s.cz - s.hz - oz) * iz; t2 = (s.cz + s.hz - oz) * iz;
+      tmin = Math.max(tmin, Math.min(t1, t2)); tmax = Math.min(tmax, Math.max(t1, t2));
+      if (tmax < Math.max(tmin, 0) || tmin > bestT) continue;
+      const t = tmin > 0 ? tmin : tmax;
+      if (t < 0 || t >= bestT) continue;
+      if (this._isBlockClippedLocal(s.cx, s.hx)) continue;
+      bestT = t;
+      best = i;
+    }
+    return best >= 0 ? { index: best, t: bestT } : null;
   }
 }

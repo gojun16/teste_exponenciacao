@@ -19,21 +19,9 @@ Visualizador 3D/hiperdimensional interativo de potências matemáticas desenvolv
   - **Interação Direta 3D & Teclado:** Arraste qualquer face do cubo diretamente com o mouse/toque para rotacionar a camada correspondente, ou use atalhos de notação (`U`, `D`, `L`, `R`, `F`, `B` + `Shift`) e botões rápidos.
   - **Embaralhar & Auto-Resolver:** Embaralhamento aleatório e algoritmo de auto-resolução com simplificação algébrica de movimentos, barra de progresso, feedback sonoro mecânico e animação de celebração.
 
-- **Modo VR Imersivo WebXR (`vr/` — Meta Quest 2):**
-  - Acessível pelo botão `🥽 Entrar em VR (Quest 2)` diretamente no navegador do headset (Oculus Browser via HTTPS ou `localhost`), sem dependências externas.
-  - **Observatório 360° Anti-Flashbang (`vrWorldEnvironment.js`):** Domo estelar procedural com compressão Reinhard, piso de referência métrica e partículas reativas ao áudio.
-  - **Rastreamento de Mãos & Gestos Naturais (`handTrackingEngine.js`):**
-    - *Pinça com 1 mão:* Agarra, move e rotaciona o holograma em 6-DoF.
-    - *Pinça com 2 mãos:* Redimensiona (de miniatura de mesa até escala de sala) e rotaciona a estrutura.
-    - *Gesto "BOOM" com 2 mãos:* Juntar as mãos e afastá-las rapidamente detona ondas de choque na Física Sandbox ($F = ma$).
-    - *Toque direto com o indicador:* Toca notas musicais espaciais nos cubos, gira camadas do Cubo Mágico e aciona controles 3D.
-  - **Controles Holográficos Diegéticos 3D (`diegeticControls3D.js`):** Console de pulso/flutuante 100% 3D com abas para Potências ($n^e$), Rotação 4D & Física, Cubo Mágico ($n^3$) e Voxel Video 3D, substituindo janelas 2D durante a sessão VR.
-
 ## Como Executar Localmente
 Como o projeto utiliza módulos ES6 (`import`), inicie um servidor HTTP simples na raiz do projeto:
 
 ```bash
 python3 -m http.server 8000
 ```
-
-https://gojun16.github.io/teste_exponenciacao/

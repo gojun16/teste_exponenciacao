@@ -504,17 +504,74 @@ body.rubiks-mode .hud .sliders .slider-row:not(:first-child) {
   font-weight: 700;
 }
 
-/* ==========================================================================
-   Modo VR Imersivo (WebXR / Meta Quest 2) — Oculta overlays 2D de desktop
-   ========================================================================== */
-body.vr-mode-active .hud,
-body.vr-mode-active .audio-hud,
-body.vr-mode-active .controls-hint,
-body.vr-mode-active #inspector-tooltip,
-body.vr-mode-active #cinema-top-controls,
-body.vr-mode-active #cinema-curiosity-card,
-body.vr-mode-active #cinema-tether-svg,
-body.vr-mode-active #cinema-vignette,
-body.vr-mode-active #voxel-player-hud {
+/* =====================================================================
+   V3 — WebXR / Meta Quest 2
+   ===================================================================== */
+.vr-entry {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.vr-enter {
+  pointer-events: auto;
+  font: 600 15px/1 'Segoe UI', system-ui, sans-serif;
+  letter-spacing: 0.01em;
+  color: #f8fafc;
+  padding: 12px 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.35), rgba(139, 92, 246, 0.4));
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.35), inset 0 0 14px rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.vr-enter:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.03);
+  box-shadow: 0 0 30px rgba(56, 189, 248, 0.6), inset 0 0 16px rgba(255, 255, 255, 0.1);
+}
+
+.vr-enter:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.55);
+  box-shadow: none;
+}
+
+.vr-status {
+  max-width: 460px;
+  font-size: 11px;
+  text-align: center;
+  color: #94a3b8;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+/* Dentro da sessão imersiva nenhum resquício de interface web: o mundo 3D é a interface. */
+body.xr-active .hud,
+body.xr-active .audio-hud,
+body.xr-active .vr-entry,
+body.xr-active #inspector-tooltip,
+body.xr-active #cinema-banner,
+body.xr-active .controls-hint,
+body.xr-active #rubiks-panel,
+body.xr-active #voxel-player-hud,
+body.xr-active #vp-drop-overlay,
+body.xr-active [id^='cinema-'] {
   display: none !important;
+}
+
+/* No Quest Browser fora do VR (tela plana) a barra de VR continua legível em telas pequenas */
+@media (max-width: 720px) {
+  .vr-entry { top: 8px; }
+  .vr-enter { font-size: 13px; padding: 10px 16px; }
 }

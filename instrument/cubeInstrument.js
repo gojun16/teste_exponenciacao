@@ -19,6 +19,13 @@ export class CubeInstrument {
     this.scanSpeed = 4.4;
     this.noteCooldown = 0;
 
+    // V3: mapeia o bloco (coordenadas locais do palco) para coordenadas de MUNDO antes de espacializar o som.
+    // Em VR o ouvinte é a cabeça em metros; sem isto os panners HRTF ficariam em unidades do cubo.
+    this.blockMapper = null;
+    // V3: controle manual do scanner (agarrar a barra com a mão em VR)
+    this.manualControl = false;
+    this._manualY = 0;
+
     this.scannerGroup = new THREE.Group();
     this.scannerGroup.visible = false;
     this._initScannerMesh();
@@ -49,6 +56,17 @@ export class CubeInstrument {
 
     this.scannerGroup.add(plane);
     this.scannerGroup.add(border);
+  }
+
+  /** V3: o usuário segura a barra; scanY passa a perseguir `y` (unidades locais) e dispara notas ao cruzar blocos. */
+  setManualScanY(y) {
+    this.manualControl = true;
+    this._manualY = Math.max(-this.scanLimit, Math.min(this.scanLimit, y));
+  }
+
+  /** V3: solta a barra; o varrimento automático retoma a partir da posição atual. */
+  releaseManualScan() {
+    this.manualControl = false;
   }
 
   attachTuning(tuningEngine) {
@@ -85,6 +103,7 @@ export class CubeInstrument {
 playBlock(block, isScanner = false) {
     if (!block) return;
     this._initAudio();
+    if (this.blockMapper) block = this.blockMapper(block);
 
     if (this.tuning) {
       const note = this.tuning.computeNote(block);
@@ -125,7 +144,13 @@ playBlock(block, isScanner = false) {
     if (!this.scannerActive) return;
 
     const prevY = this.scanY;
-    this.scanY += this.scanDir * this.scanSpeed * dt;
+    if (this.manualControl) {
+      // Seguimento suave da mão (evita saltos que perderiam blocos entre amostras)
+      this.scanY += (this._manualY - this.scanY) * (1 - Math.exp(-28 * dt));
+      this.scanDir = this._manualY >= this.scanY ? 1 : -1;
+    } else {
+      this.scanY += this.scanDir * this.scanSpeed * dt;
+    }
 
     if (this.scanY >= this.scanLimit) {
       this.scanY = this.scanLimit;
@@ -142,6 +167,8 @@ playBlock(block, isScanner = false) {
     this.noteCooldown -= dt;
     if (this.noteCooldown > 0) return;
 
+    // Em modo manual, parado = sem notas; ao varrer, a faixa cruzada entre quadros define os blocos tocados.
+    if (this.manualControl && Math.abs(this.scanY - prevY) < 1e-4) return;
     const minY = Math.min(prevY, this.scanY);
     const maxY = Math.max(prevY, this.scanY);
 

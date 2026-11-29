@@ -196,31 +196,6 @@ btnRubiks?.addEventListener('click', () => {
 const videoPlayer = new VideoPlayerDirector(engine);
 engine.attachVideoPlayer(videoPlayer);
 
-const webxr = new WebXRDirector(engine, {
-  player,
-  hyper4D,
-  instrument,
-  tuning,
-  spatialAudio,
-  physics,
-  zCurve,
-  mosaic,
-  cinema,
-  rubiksCube,
-  videoPlayer,
-  rebuild: (playSound) => rebuild(playSound)
-});
-engine.attachWebXR(webxr);
-
-const btnVR = document.getElementById('btn-vr');
-btnVR?.addEventListener('click', () => {
-  if (!webxr.isPresenting) {
-    webxr.enterVR();
-  } else {
-    webxr.exitVR();
-  }
-});
-
 const btnVideoPlayer = document.createElement('button');
 btnVideoPlayer.id = 'btn-video-player';
 btnVideoPlayer.type = 'button';
@@ -627,7 +602,7 @@ window.addEventListener('keydown', (e) => {
   if (document.activeElement.tagName === 'INPUT') return;
   keys[e.code] = true;
 
-  if (webxr.isPresenting || videoPlayer.active) return;
+  if (videoPlayer.active) return;
   if (e.code === 'Digit1') engine.setCameraPreset(1);
   if (e.code === 'Digit2') engine.setCameraPreset(2);
   if (e.code === 'Digit3') engine.setCameraPreset(3);
@@ -635,7 +610,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
 function handleKeyboardMovement(dt) {
-  if (webxr.isPresenting || rubiksCube.active) return;
+  if (rubiksCube.active) return;
   if (videoPlayer.active && videoPlayer.cameraRig.mode !== 'free') return;
   const speed = 11 * dt;
   const forward = new THREE.Vector3();
@@ -660,18 +635,224 @@ function handleKeyboardMovement(dt) {
   }
 }
 
+// =====================================================================================
+// V3 — Ponte WebXR: expõe o estado do app aos controles diegéticos 3D (sem tocar no DOM dentro do VR).
+// As ações reutilizam os mesmos <input>/<button> da V2 (despacham eventos), garantindo paridade total
+// com o modo desktop e com o Modo Cinema, que continua dirigindo esses mesmos elementos.
+// =====================================================================================
+const btnEnterVR = document.getElementById('btn-enter-vr');
+const vrStatusEl = document.getElementById('vr-status');
+const btnSpatialRef = document.getElementById('btn-spatial');
+
+function setInputValue(el, value, eventName = 'input') {
+  el.value = String(value);
+  el.dispatchEvent(new Event(eventName, { bubbles: true }));
+}
+
+const TUNING_MODES = ['nedo', 'harmonic', 'pythagorean'];
+const TUNING_LABELS = { nedo: 'n-EDO', harmonic: 'Harmônica', pythagorean: 'Pitagórica' };
+const STAGE_MODES = ['sculpt', 'curved', 'flat'];
+const STAGE_LABELS = { sculpt: 'Escultura', curved: 'Curvo', flat: 'Plano' };
+const COLOR_LABELS = ['Original', 'HDR', 'Neon', 'P&B'];
+let vrSavedBudget = null;
+let vrSavedBudgetMax = null;
+let vrSavedVideoCap = null;
+
+function currentAppMode() {
+  if (rubiksCube.active) return 'rubiks';
+  if (videoPlayer.active) return 'video';
+  if (cinema.active) return 'cinema';
+  return 'power';
+}
+
+const vrBridge = {
+  getMode: currentAppMode,
+  setMode(mode) {
+    if (currentAppMode() === mode) return;
+    if (rubiksCube.active) rubiksCube.stop();
+    if (videoPlayer.active) videoPlayer.stop();
+    if (cinema.active) btnCinema.click();
+    if (mode === 'rubiks') enterRubiksSection();
+    else if (mode === 'video') btnVideoPlayer.click();
+    else if (mode === 'cinema') btnCinema.click();
+  },
+  getParams() {
+    return {
+      base: parseInt(baseInput.value, 10) || 3,
+      exp: parseInt(expInput.value, 10) || 0,
+      gap: parseFloat(gapInput.value) || 0,
+      filter: filterSelect.value,
+      explode: parseFloat(explodeInput.value) || 0,
+      slice: parseFloat(sliceInput.value),
+      budget: parseInt(budgetInput.value, 10) || 12000,
+      xw: ((Math.round(THREE.MathUtils.radToDeg(hyper4D.angleXW)) % 360) + 360) % 360,
+      yw: ((Math.round(THREE.MathUtils.radToDeg(hyper4D.angleYW)) % 360) + 360) % 360,
+      spin4D: hyper4D.autoSpin,
+      zCurve: zCurve.visible,
+      cubesVisible: engine.cubesVisible,
+      scanner: Boolean(instrument.scannerActive),
+      physicsActive: physics.active,
+      spatial: spatialAudio.enabled,
+      tuningLabel: TUNING_LABELS[tuning.mode] || tuning.mode
+    };
+  },
+  setBase(v) {
+    const lo = rubiksCube.active ? 2 : 1;
+    const hi = rubiksCube.active ? 8 : 25;
+    setInputValue(baseInput, THREE.MathUtils.clamp(Math.round(v), lo, hi));
+  },
+  setExp(v) {
+    if (rubiksCube.active) return;
+    setInputValue(expInput, THREE.MathUtils.clamp(Math.round(v), 0, 60));
+  },
+  setGap: (v) => setInputValue(gapInput, v),
+  setExplode: (v) => setInputValue(explodeInput, v),
+  setSlice: (v) => setInputValue(sliceInput, THREE.MathUtils.clamp(v, 0, 1)),
+  setBudget: (v) => setInputValue(budgetInput, Math.round(v)),
+  setXW(deg) { rotXWInput.value = String(Math.round(deg)); update4DFromSliders(); },
+  setYW(deg) { rotYWInput.value = String(Math.round(deg)); update4DFromSliders(); },
+  setFilter(id) { filterSelect.value = id; filterSelect.dispatchEvent(new Event('input', { bubbles: true })); },
+  toggleSpin4D: () => btn4DSpin.click(),
+  toggleZCurve: () => btnZCurve.click(),
+  toggleCubes: () => btnToggleCubes.click(),
+  toggleScanner: () => btnScanner.click(),
+  toggleSpatial: () => btnSpatialRef?.click(),
+  cycleTuning() {
+    const next = TUNING_MODES[(TUNING_MODES.indexOf(tuning.mode) + 1) % TUNING_MODES.length];
+    if (tuningSelect) tuningSelect.value = next;
+    tuning.setMode(next);
+  },
+  audio: {
+    prev: () => btnAudioPrev.click(),
+    toggle: () => btnAudioPlay.click(),
+    next: () => btnAudioNext.click(),
+    setVolume(v) { audioVolumeInput.value = String(v); player.setVolume(v); },
+    state() {
+      const t = player.getCurrentTrack();
+      return { playing: player.isPlaying, title: t ? t.title : '', volume: player.volume };
+    }
+  },
+  physics: {
+    enable(opts = {}) {
+      if (physics.active) return true;
+      isDiving = false;
+      btnDive.classList.remove('active');
+      btnDive.textContent = 'Mergulhar';
+      const boost = 1 + parseFloat(explodeInput.value);
+      if (physics.enable(engine.blocksData, boost, opts)) {
+        btnPhysics.classList.add('active');
+        btnPhysics.textContent = 'Gravidade Ativa';
+        btnRewind.disabled = false;
+        return true;
+      }
+      return false;
+    },
+    rewind() { if (!btnRewind.disabled) btnRewind.click(); },
+    reset() { physics.reset(); resetPhysicsUI(); }
+  },
+  rubiks: {
+    scramble() { if (rubiksCube.active) rubiksCube.scramble(); },
+    autoSolve() { if (rubiksCube.active) rubiksCube.autoSolve(); },
+    undo() { if (rubiksCube.active) rubiksCube.undoLastMove(); },
+    reset() { if (rubiksCube.active) rubiksCube.rebuild(rubiksCube.order, rubiksCube.gapRatio); },
+    cycleSpeed() { rubiksCube.cycleSpeed(); },
+    toggleSound() { rubiksCube.btnSound?.click(); },
+    status() { return { ...rubiksCube.getStatus(), sound: rubiksCube.soundEnabled }; }
+  },
+  video: {
+    setRes(db, de) { videoPlayer.setVoxelResolution(videoPlayer.voxelBase + db, videoPlayer.voxelExponent + de); },
+    cycleStage() { videoPlayer.setStageMode(STAGE_MODES[(STAGE_MODES.indexOf(videoPlayer.stageMode) + 1) % STAGE_MODES.length]); },
+    cycleColor() { videoPlayer.setColorMode(videoPlayer.colorMode + 1); },
+    setRelief(v) {
+      videoPlayer.reliefMultiplier = v;
+      if (videoPlayer.reliefInputEl) videoPlayer.reliefInputEl.value = String(v);
+    },
+    toggle() { videoPlayer.togglePlayPause(); },
+    seekBy(sec) { videoPlayer.seekBy(sec); },
+    seekTo(sec) { videoPlayer.seekTo(sec); },
+    toggleMute() { videoPlayer.audio.setMuted(!videoPlayer.audio.muted); },
+    state() {
+      const info = videoPlayer.getPlaybackInfo();
+      return {
+        base: videoPlayer.voxelBase,
+        exp: videoPlayer.voxelExponent,
+        voxels: videoPlayer.screenVoxelCount || 0,
+        capped: Math.pow(videoPlayer.voxelBase, videoPlayer.voxelExponent) > videoPlayer.maxScreenVoxels,
+        stageLabel: STAGE_LABELS[videoPlayer.stageMode] || videoPlayer.stageMode,
+        colorLabel: COLOR_LABELS[videoPlayer.colorMode] || String(videoPlayer.colorMode),
+        paused: info.paused,
+        time: info.time,
+        duration: info.duration,
+        title: info.title || '',
+        muted: Boolean(videoPlayer.audio.muted)
+      };
+    }
+  },
+  cinema: {
+    prev() { if (cinema.active) cinema.prevScene(); },
+    next() { if (cinema.active) cinema.nextScene(); },
+    pause() { if (cinema.active) cinema.togglePause(); },
+    state() { return { paused: cinema.paused }; }
+  },
+  /** Teto de instâncias para a GPU móvel do Quest 2 (guarda o valor do desktop para restaurar ao sair). */
+  capBudget(max) {
+    if (vrSavedBudget === null) {
+      vrSavedBudget = budgetInput.value;
+      vrSavedBudgetMax = budgetInput.max;
+    }
+    budgetInput.max = String(max);
+    if ((parseInt(budgetInput.value, 10) || 0) > max) {
+      budgetInput.value = String(max);
+      if (!rubiksCube.active) rebuild(false);
+    }
+  },
+  restoreBudget() {
+    if (vrSavedBudget === null) return;
+    budgetInput.max = vrSavedBudgetMax;
+    budgetInput.value = vrSavedBudget;
+    vrSavedBudget = null; vrSavedBudgetMax = null;
+    if (!rubiksCube.active) rebuild(false);
+  },
+  capVideoVoxels(max) {
+    if (max === null) {
+      if (vrSavedVideoCap !== null) {
+        videoPlayer.maxScreenVoxels = vrSavedVideoCap;
+        vrSavedVideoCap = null;
+        if (videoPlayer.active) videoPlayer._rebuildVoxelGrid();
+      }
+      return;
+    }
+    if (vrSavedVideoCap === null) vrSavedVideoCap = videoPlayer.maxScreenVoxels;
+    if (videoPlayer.maxScreenVoxels > max) {
+      videoPlayer.maxScreenVoxels = max;
+      if (videoPlayer.active) videoPlayer._rebuildVoxelGrid();
+    }
+  }
+};
+
+const vr = new WebXRDirector({
+  engine,
+  bridge: vrBridge,
+  modules: { physics, instrument, hyper4D, zCurve, rubiksCube, videoPlayer, cinema, player, spatialAudio },
+  button: btnEnterVR,
+  statusEl: vrStatusEl
+});
+
 // Loop Principal
 let lastTime = performance.now();
 let frames = 0;
 let fpsTimer = lastTime;
 const lookDirVec = new THREE.Vector3();
+const vrListener = { position: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0) };
 
+// V3: renderer.setAnimationLoop substitui requestAnimationFrame — no desktop usa o rAF da janela e, dentro de
+// uma sessão WebXR, passa a usar o rAF do XRSession (72/90 Hz no Quest 2), com `now` sempre em ms.
 function animate(now) {
-
-  const dt = Math.min((now - lastTime) / 1000, 0.1);
+  const xr = engine.xrActive;
+  const dt = Math.min(Math.max((now - lastTime) / 1000, 0.0001), 0.1);
   lastTime = now;
 
-  handleKeyboardMovement(dt);
+  if (!xr) handleKeyboardMovement(dt);
 
   if (hyper4D.autoSpin) {
     rotXWInput.value = Math.round(THREE.MathUtils.radToDeg(hyper4D.angleXW));
@@ -679,7 +860,7 @@ function animate(now) {
     spatialAudio.setHyperModulation(hyper4D.angleXW, hyper4D.angleYW);
   }
 
-  const hoveredBlock = engine.raycastHover();
+  const hoveredBlock = xr ? null : engine.raycastHover();
   if (hoveredBlock) {
     tooltip.style.display = 'block';
     ttIndex.textContent = `Bloco #${hoveredBlock.index} de ${totalBlocksCount}`;
@@ -689,7 +870,7 @@ function animate(now) {
     tooltip.style.display = 'none';
   }
 
-  if (isDiving && !webxr.isPresenting) {
+  if (isDiving && !xr) {
     const base = Math.max(2, parseInt(baseInput.value, 10) || 2);
     const dir = new THREE.Vector3().subVectors(engine.controls.target, engine.camera.position).normalize();
     const dist = engine.camera.position.distanceTo(engine.controls.target);
@@ -705,11 +886,18 @@ function animate(now) {
     }
   }
 
-  engine.camera.getWorldDirection(lookDirVec);
-  spatialAudio.updateListener(engine.camera, lookDirVec);
+  const audioEnergy = player.getAudioEnergy();
+  if (xr) {
+    vr.update(dt, now / 1000, audioEnergy);
+    vrListener.position.copy(vr.head);
+    spatialAudio.updateListener(vrListener, vr.headFwd);
+  } else {
+    engine.camera.getWorldDirection(lookDirVec);
+    spatialAudio.updateListener(engine.camera, lookDirVec);
+  }
   instrument.update(dt, instrument.scannerActive ? engine.blocksData : []);
   rubiksCube.update(dt);
-  engine.render(dt, player.getAudioEnergy());
+  engine.render(dt, audioEnergy);
 
   frames++;
   if (now - fpsTimer >= 500) {
